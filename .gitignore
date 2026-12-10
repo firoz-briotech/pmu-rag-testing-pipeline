@@ -1,0 +1,14 @@
+.env
+.env.*
+*.env
+.venv/
+__pycache__/
+*.py[cod]
+output/
+*.partial.jsonl
+*.pem
+*.key
+
+# Only publish the default evaluation dataset.
+data/*
+!data/test_dataset.jsonl
