@@ -40,11 +40,13 @@ def parse_log_level(raw):
 
 
 # ── Config ────────────────────────────────────────────────────────────────────
-RAG_API_URL = os.getenv("RAG_API_URL", "")
+RAG_API_URL = os.getenv(
+    "RAG_API_URL", "https://pmu-pre-admissions-rag-api-bwwoe4hakq-wx.a.run.app/chat"
+)
 # Cloud Run ID token audience. Must be the receiver's *.run.app URL, not a
 # custom domain: Cloud Run does not support custom domains for the `aud` claim.
 RAG_ID_TOKEN_AUDIENCE = os.getenv("RAG_ID_TOKEN_AUDIENCE", "")
-MIDDLEWARE_API_KEY = os.getenv("MIDDLEWARE_API_KEY", "")
+RAG_API_KEY = os.getenv("RAG_API_KEY") or os.getenv("MIDDLEWARE_API_KEY", "")
 GCP_PROJECT = os.getenv("GOOGLE_CLOUD_PROJECT", "")
 GCP_LOCATION = os.getenv("GOOGLE_CLOUD_LOCATION", "global")
 JUDGE_MODEL = os.getenv("GEMINI_MODEL")
@@ -217,23 +219,22 @@ async def call_rag(client, question):
             response = await client.post(
                 RAG_API_URL,
                 headers={
-                    "X-Middleware-API-Key": MIDDLEWARE_API_KEY,
+                    "X-API-Key": RAG_API_KEY,
                     "Authorization": f"Bearer {token}",
                     "Content-Type": "application/json",
                 },
                 json={"query": question},
-                timeout=120,
+                timeout=300,
             )
             if response.status_code in (401, 403):
                 log(
                     logging.WARNING,
-                    "RAG rejected the ID token",
+                    "RAG rejected the request credentials",
                     status_code=response.status_code,
                     audience=target_audience(),
                     hint=(
-                        "Ensure the caller has roles/run.invoker on the RAG "
-                        "service and that RAG_ID_TOKEN_AUDIENCE is the "
-                        "service's *.run.app URL if it uses a custom domain."
+                        "Check the API key, the caller's roles/run.invoker "
+                        "permission, and the ID token audience."
                     ),
                 )
             if response.status_code == 401:
@@ -241,11 +242,23 @@ async def call_rag(client, question):
                 raise RuntimeError("RAG returned 401; token refreshed")
 
             response.raise_for_status()
-            return response.json().get(RAG_ANSWER_FIELD, "")
+            data = response.json()
+            if not isinstance(data, dict) or RAG_ANSWER_FIELD not in data:
+                raise ValueError(
+                    f"RAG response does not contain the configured answer field "
+                    f"{RAG_ANSWER_FIELD!r}; check RAG_ANSWER_FIELD against "
+                    "the API response."
+                )
+            answer = data[RAG_ANSWER_FIELD]
+            if not isinstance(answer, str):
+                raise ValueError(
+                    f"RAG answer field {RAG_ANSWER_FIELD!r} must be a string."
+                )
+            return answer
 
         except Exception as error:
             # Only retry transient failures; a hard 4xx fails immediately.
-            hard_failure = (
+            hard_failure = isinstance(error, (ValueError, TypeError)) or (
                 isinstance(error, httpx.HTTPStatusError)
                 and error.response.status_code not in RETRYABLE_STATUS_CODES
             )
@@ -397,7 +410,7 @@ async def evaluate_case(case, http, gemini, semaphore, checkpoint_path):
 
         result = {
             "id": question_id,
-            "document_name": case.get("document_name"),
+            "document_name": case.get("document_name") or case.get("file_name"),
             "source_url": case.get("source_url"),
             "question": question,
             "expected_answer": expected,
@@ -552,6 +565,15 @@ def build_report(results, started_at, duration):
 
 # ── Run ───────────────────────────────────────────────────────────────────────
 async def evaluate():
+    if not RAG_API_KEY:
+        raise ValueError("Set RAG_API_KEY to the key provided by the RAG developer.")
+    if CONCURRENCY < 1:
+        raise ValueError("EVAL_CONCURRENCY must be at least 1.")
+    if MAX_RETRIES < 1:
+        raise ValueError("EVAL_MAX_RETRIES must be at least 1.")
+    if not 0 <= PASS_THRESHOLD <= 1:
+        raise ValueError("PASS_THRESHOLD must be between 0 and 1.")
+
     log(
         logging.INFO,
         "Evaluation started",
@@ -625,7 +647,7 @@ async def evaluate():
     started = time.perf_counter()
 
     try:
-        async with httpx.AsyncClient(follow_redirects=True) as http:
+        async with httpx.AsyncClient(follow_redirects=False) as http:
             results = await asyncio.gather(
                 *(
                     evaluate_case(

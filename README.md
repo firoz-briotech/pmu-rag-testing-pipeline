@@ -9,7 +9,7 @@ generated answer with the expected answer, and writes a JSON report.
 
 1. Load questions and expected answers from the dataset.
 2. Send each question to the RAG endpoint using a Google ID token and a
-   middleware API key.
+   RAG API key in the `X-API-Key` header.
 3. Ask Gemini to score correctness, completeness, and factual consistency
    independently, each from 0 to 1.
 4. Average the three scores. An answer passes when its average is at least
@@ -23,12 +23,13 @@ scores are model judgments, not a substitute for human review.
 ## Prerequisites
 
 - Python 3.13 (the version used by the included Docker image).
-- A reachable RAG API that accepts `POST` requests with `{"query": "..."}` and
-  returns a JSON answer in the `ai_summary` field by default.
+- A reachable RAG API that accepts `POST` requests with `{"query": "..."}`.
+  The response field containing the answer is configurable; confirm it with
+  the RAG developer (the current default is `ai_summary`).
 - A Google Cloud project with Vertex AI enabled, access to the selected Gemini
   model, and Application Default Credentials (ADC) authorized to use Vertex AI.
 - Permission to invoke the RAG service. For Cloud Run, the caller needs
-  `roles/run.invoker` on that service, along with any required middleware API
+  `roles/run.invoker` on that service, along with the required RAG API
   key. Local ADC must be able to obtain an ID token accepted by the service;
   for impersonated credentials the pipeline requests a token for the configured
   audience.
@@ -67,19 +68,25 @@ needed for this command):
 gcloud auth application-default login
 ```
 
+The pipeline uses ADC, which may be a different account from the one used by
+`gcloud auth print-identity-token`. Ensure the ADC identity has the required
+permissions; a successful manual call with a different account does not verify it.
+
 Create a `.env` file in the project root and fill in your own values:
 
 ```dotenv
-RAG_API_URL=https://YOUR-SERVICE.run.app/chat
-MIDDLEWARE_API_KEY=YOUR_API_KEY
+RAG_API_URL=https://pmu-pre-admissions-rag-api-bwwoe4hakq-wx.a.run.app/chat
+RAG_API_KEY=YOUR_API_KEY
 GOOGLE_CLOUD_PROJECT=YOUR_PROJECT_ID
 GOOGLE_CLOUD_LOCATION=global
 GEMINI_MODEL=YOUR_GEMINI_MODEL
 ```
 
-If the endpoint uses a custom domain, also set `RAG_ID_TOKEN_AUDIENCE` to the
-service's `https://...run.app` URL, without the endpoint path. Do not commit
-`.env` or credentials.
+Use the API key provided for the new RAG service. If the response uses a field
+other than `ai_summary`, set `RAG_ANSWER_FIELD` to the actual top-level field
+name. If the endpoint uses a custom domain, also set `RAG_ID_TOKEN_AUDIENCE` to
+the service's `https://...run.app` URL, without the endpoint path. Do not
+commit `.env` or credentials.
 
 Run the evaluation:
 
@@ -98,13 +105,13 @@ file. Set the required values for your environment before running.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `RAG_API_URL` | Empty | Full URL of the RAG endpoint, including its path. |
-| `MIDDLEWARE_API_KEY` | Empty | Value sent in the `X-Middleware-API-Key` header. |
+| `RAG_API_URL` | New pre-admissions Cloud Run `/chat` URL | Full URL of the RAG endpoint, including its path. |
+| `RAG_API_KEY` | Empty | Value sent in the `X-API-Key` header. The legacy `MIDDLEWARE_API_KEY` is accepted if this is unset. |
 | `GOOGLE_CLOUD_PROJECT` | Empty | Google Cloud project used for Vertex AI. |
 | `GOOGLE_CLOUD_LOCATION` | `global` | Vertex AI location. |
 | `GEMINI_MODEL` | Unset | Gemini model used as the judge. |
 | `RAG_ID_TOKEN_AUDIENCE` | URL origin of `RAG_API_URL` | ID token audience; set this to the Cloud Run service URL when using a custom domain. |
-| `RAG_ANSWER_FIELD` | `ai_summary` | Top-level JSON response field containing the generated answer. |
+| `RAG_ANSWER_FIELD` | `ai_summary` | Top-level JSON response field containing the generated answer; confirm the new API's response format. |
 | `INPUT_JSONL` | `data/test_dataset.jsonl` | Input dataset path. |
 | `OUTPUT_JSON` | `output/evaluation_report.json` | Final report path. |
 | `CHECKPOINT_JSONL` | Sibling of the output, with `.partial.jsonl` suffix | Checkpoint path. |
@@ -116,8 +123,8 @@ file. Set the required values for your environment before running.
 ## Dataset format
 
 The included dataset is `data/test_dataset.jsonl`. Each non-empty line must be
-a JSON object with `id`, `Question`, and `Answer` fields. `document_name` and
-`source_url` are optional report metadata.
+a JSON object with `id`, `Question`, and `Answer` fields. `document_name` (or
+`file_name`) and `source_url` are optional report metadata.
 
 ```json
 {"id": 1, "Question": "Example question?", "Answer": "Expected answer.", "document_name": "example.txt", "source_url": "https://example.com"}
